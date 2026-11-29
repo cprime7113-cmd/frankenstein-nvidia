@@ -13,7 +13,20 @@ $runtimePath = if ($env:VICTORY_INPUT_PREVIEW -eq '1') { 'target\input-preview\v
 $runtime = Join-Path $Repository $runtimePath
 $playScript = Join-Path $Repository 'scripts\play-auto.ps1'
 $portableHome = Join-Path $PSScriptRoot 'frankenstein'
-$configPath = Join-Path $PSScriptRoot 'Frankenstein-local.json'
+# Settings live with the user's data, not inside the program folder: a new ZIP
+# replaces app\ and would take them with it. The portable copy, when present,
+# is what a USB stick carries.
+$appConfigLegacy = Join-Path $PSScriptRoot 'Frankenstein-local.json'
+$portableConfig = Join-Path $portableHome 'Frankenstein-local.json'
+$userConfig = Join-Path (Join-Path $env:LOCALAPPDATA 'victory') 'Frankenstein-local.json'
+$configPath = if (Test-Path -LiteralPath $portableConfig) { $portableConfig } else { $userConfig }
+$script:configMigrated = $false
+if (!(Test-Path -LiteralPath $configPath) -and (Test-Path -LiteralPath $appConfigLegacy)) {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $configPath) -Force | Out-Null
+    try { Copy-Item -LiteralPath $appConfigLegacy -Destination $configPath -Force; $script:configMigrated = $true } catch {}
+}
+# Pastas escolhidas na página Instalação (vazio: os padrões de sempre).
+$script:installPaths=@{}
 $prepareCpuPercents=@(0,10,20,30,40,50,60,70,80,90,100)
 # Lido do VERSION.txt para o app nunca mostrar um número velho.
 $appVersion='dev'
@@ -199,19 +212,14 @@ if ($Action -ne 'Window') {
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $prepareExit=1
         try {
-            # `preload` já faz shaders + warm. O rápido usa `shaders` (só tradução);
-            # o completo usa `preload` uma vez, sem repetir o warm.
-            if ($WarmPipelines) {
-                $preloadArgs=@('preload')
-                if ($PreparePercent -ge 10 -and $PreparePercent -le 100) {
-                    $logical=[Environment]::ProcessorCount
-                    $jobs=[Math]::Max(1,[Math]::Min($logical,[int][Math]::Round($logical * $PreparePercent / 100.0)))
-                    $preloadArgs+=@('--jobs',$jobs)
-                }
-                $preloadArgs+=$directory
-                & $runtime @preloadArgs
+            # Use the same shader-affecting settings as Play.
+            $prepareMode=if($WarmPipelines){'preload'}else{'shaders'}
+            $jobs=0
+            if($WarmPipelines -and $PreparePercent -ge 10 -and $PreparePercent -le 100){
+                $logical=[Environment]::ProcessorCount
+                $jobs=[Math]::Max(1,[Math]::Min($logical,[int][Math]::Round($logical * $PreparePercent / 100.0)))
             }
-            else { & $runtime shaders $directory }
+            & $playScript -Profile $Profile -PrepareMode $prepareMode -PrepareJobs $jobs
             $prepareExit=$LASTEXITCODE
         }
         finally { Pop-Location }
@@ -221,13 +229,18 @@ if ($Action -ne 'Window') {
             $identity=Get-ShaderIdentity $directory
             if ($cache -and $identity -and (Test-Path -LiteralPath (Join-Path $cache 'shaders') -PathType Container)) {
                 try {
+                    $seconds=[Math]::Max(1,[Math]::Round($elapsed.Elapsed.TotalSeconds))
                     $warmDone=$WarmPipelines.IsPresent
+                    $warmSeconds=if($warmDone){$seconds}else{0}
                     $markerPath=Join-Path $cache 'frankenstein-preparo.json'
                     try {
                         $oldMarker=Get-Content -LiteralPath $markerPath -Raw -ErrorAction Stop | ConvertFrom-Json
-                        if($oldMarker.Identity -ceq $identity -and [bool]$oldMarker.Warm){$warmDone=$true}
+                        if(!$warmDone -and $oldMarker.Identity -ceq $identity -and [bool]$oldMarker.Warm){
+                            $warmDone=$true
+                            $warmSeconds=[double]$oldMarker.WarmSeconds
+                        }
                     } catch {}
-                    @{Identity=$identity; Seconds=[Math]::Max(1,[Math]::Round($elapsed.Elapsed.TotalSeconds)); Warm=$warmDone} |
+                    @{Identity=$identity; Seconds=$seconds; Warm=$warmDone; WarmSeconds=$warmSeconds} |
                         ConvertTo-Json | Set-Content -LiteralPath $markerPath -Encoding UTF8
                 } catch { Write-Warning ("Não foi possível gravar o estado do preparo: " + $_.Exception.Message) }
             }
@@ -247,7 +260,7 @@ Add-Type -AssemblyName PresentationFramework
  </Style></Window.Resources>
  <DockPanel Margin="30">
   <DockPanel DockPanel.Dock="Top" Margin="0,0,0,22">
-   <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center"><Button x:Name="SettingsNav" ToolTip="Configurações" AutomationProperties.Name="Configurações" Padding="12,9"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="19" Text="&#xE713;"/></Button><Button x:Name="Credits" Content="Créditos"/></WrapPanel>
+   <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center"><Button x:Name="InstallNav" Content="Instalação"/><Button x:Name="SettingsNav" ToolTip="Configurações" AutomationProperties.Name="Configurações" Padding="12,9"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="19" Text="&#xE713;"/></Button><Button x:Name="Credits" Content="Créditos"/></WrapPanel>
    <StackPanel><TextBlock Text="Frankenstein" FontSize="34" FontWeight="SemiBold"/><TextBlock Text="VIctory para NVIDIA" Foreground="#C4C4C4" FontSize="14"/><TextBlock x:Name="VersionStamp" Foreground="#8F8F8F" FontSize="12" Margin="0,3,0,0"/></StackPanel>
   </DockPanel>
   <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Foreground="#C4C4C4" Margin="0,12,0,0" TextWrapping="Wrap" Text="Selecione a pasta do jogo."/>
@@ -291,6 +304,8 @@ Add-Type -AssemblyName PresentationFramework
        <TextBlock Text="Perfil" Margin="0,14,0,5"/>
        <ComboBox x:Name="Profile" Width="200" Padding="8,4" HorizontalAlignment="Left" SelectedIndex="0" AutomationProperties.Name="Perfil gráfico"><ComboBoxItem Content="Auto"/><ComboBoxItem Content="Qualidade"/><ComboBoxItem Content="Equilibrado"/><ComboBoxItem Content="Leve"/></ComboBox>
        <TextBlock x:Name="ProfileHint" Foreground="#BEBEBE" Margin="0,7,0,0" TextWrapping="Wrap"/>
+       <TextBlock x:Name="HardwareAdvice" Foreground="#8F8F8F" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
+       <WrapPanel Margin="0,6,0,0"><Button x:Name="ApplyAdvice" Content="Usar recomendado" Padding="10,5" Margin="0,0,0,0"/></WrapPanel>
        <TextBlock Text="CPU no Preparar completo" Margin="0,14,0,5"/>
 <ComboBox x:Name="PrepareCpu" Width="200" Padding="8,4" HorizontalAlignment="Left" SelectedIndex="0" AutomationProperties.Name="CPU no Preparar completo"><ComboBoxItem Content="Automático"/><ComboBoxItem Content="10%"/><ComboBoxItem Content="20%"/><ComboBoxItem Content="30%"/><ComboBoxItem Content="40%"/><ComboBoxItem Content="50%"/><ComboBoxItem Content="60%"/><ComboBoxItem Content="70%"/><ComboBoxItem Content="80%"/><ComboBoxItem Content="90%"/><ComboBoxItem Content="100%"/></ComboBox>
 <TextBlock x:Name="PrepareCpuHint" Foreground="#BEBEBE" Margin="0,7,0,0" TextWrapping="Wrap" Text="Limite aproximado para tradução + warm. Menos % = menos calor e PC mais livre; o preparo demora mais."/>
@@ -354,6 +369,91 @@ Add-Type -AssemblyName PresentationFramework
      </Border>
      <Button x:Name="Full" Content="Licença e créditos completos" HorizontalAlignment="Left" Margin="0,12,0,0"/>
     </StackPanel>
+    <StackPanel x:Name="InstallPage" Visibility="Collapsed">
+     <Border Background="#1D1D1D" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="24" Padding="20">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="620">
+       <StackPanel>
+        <TextBlock Text="Instalação" FontSize="24" FontWeight="SemiBold"/>
+        <TextBlock Text="Aponte para a sua cópia do jogo. Nada do jogo é distribuído pelo Frankenstein." Foreground="#BEBEBE" FontSize="12" Margin="0,3,0,14"/>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="14" Padding="12" Margin="0,0,0,8">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallPickGame" Content="Escolher pasta" Padding="10,5" Margin="6,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock FontWeight="SemiBold"><Run Text="I · Jogo"/></TextBlock><TextBlock x:Name="InstallGameState" Foreground="#BEBEBE" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="14" Padding="12" Margin="0,0,0,8">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallCheckEngine" Content="Verificar" Padding="10,5" Margin="6,0,0,0"/><Button x:Name="InstallOpenEngine" Content="Abrir pasta" Padding="10,5" Margin="6,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock FontWeight="SemiBold"><Run Text="II · Motor"/></TextBlock><TextBlock x:Name="InstallEngineState" Foreground="#BEBEBE" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="14" Padding="12" Margin="0,0,0,8">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallFetchNvidia" Content="Baixar de novo" Padding="10,5" Margin="6,0,0,0"/><Button x:Name="InstallOpenNvidia" Content="Abrir pasta" Padding="10,5" Margin="6,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock FontWeight="SemiBold"><Run Text="III · DLSS e geração de quadros"/></TextBlock><TextBlock x:Name="InstallNvidiaState" Foreground="#BEBEBE" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="14" Padding="12" Margin="0,0,0,8">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallPrepare" Content="Preparar shaders" Padding="10,5" Margin="6,0,0,0"/><Button x:Name="InstallOpenLog" Content="Abrir log" Padding="10,5" Margin="6,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock FontWeight="SemiBold"><Run Text="IV · Shaders"/></TextBlock><TextBlock x:Name="InstallShaderState" Foreground="#BEBEBE" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="14" Padding="12" Margin="0,0,0,8">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallShortcuts" Content="Refazer atalhos" Padding="10,5" Margin="6,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock FontWeight="SemiBold"><Run Text="V · Atalhos"/></TextBlock><TextBlock x:Name="InstallShortcutState" Foreground="#BEBEBE" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <TextBlock Text="PASTAS" FontWeight="SemiBold" Foreground="#CFCFCF" Margin="0,14,0,8"/>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="12" Padding="10" Margin="0,0,0,6">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallPickData" Content="Escolher" Padding="8,3" Margin="4,0,0,0"/><Button x:Name="InstallOpenData" Content="Abrir" Padding="8,3" Margin="4,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock Text="Dados (saves e logs)" FontWeight="SemiBold" FontSize="12"/><TextBlock x:Name="InstallDataPath" Foreground="#9F9F9F" FontSize="10" TextTrimming="CharacterEllipsis"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="12" Padding="10" Margin="0,0,0,6">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallPickCache" Content="Escolher" Padding="8,3" Margin="4,0,0,0"/><Button x:Name="InstallOpenCache" Content="Abrir" Padding="8,3" Margin="4,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock Text="Cache de shaders" FontWeight="SemiBold" FontSize="12"/><TextBlock x:Name="InstallCachePath" Foreground="#9F9F9F" FontSize="10" TextTrimming="CharacterEllipsis"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="12" Padding="10" Margin="0,0,0,6">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallPickNvidia" Content="Escolher" Padding="8,3" Margin="4,0,0,0"/><Button x:Name="InstallOpenNvidiaDir" Content="Abrir" Padding="8,3" Margin="4,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock Text="Arquivos da NVIDIA" FontWeight="SemiBold" FontSize="12"/><TextBlock x:Name="InstallNvidiaPath" Foreground="#9F9F9F" FontSize="10" TextTrimming="CharacterEllipsis"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="12" Padding="10" Margin="0,0,0,6">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallOpenConfig" Content="Abrir" Padding="8,3" Margin="4,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock Text="Configurações (menu F1)" FontWeight="SemiBold" FontSize="12"/><TextBlock x:Name="InstallConfigPath" Foreground="#9F9F9F" FontSize="10" TextTrimming="CharacterEllipsis"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="12" Padding="10" Margin="0,0,0,6">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="InstallPickCover" Content="Escolher" Padding="8,3" Margin="4,0,0,0"/><Button x:Name="InstallOpenCover" Content="Abrir" Padding="8,3" Margin="4,0,0,0"/></StackPanel>
+          <StackPanel><TextBlock Text="Capa do launcher" FontWeight="SemiBold" FontSize="12"/><TextBlock x:Name="InstallCoverPath" Foreground="#9F9F9F" FontSize="10" TextTrimming="CharacterEllipsis"/></StackPanel>
+         </DockPanel>
+        </Border>
+        <WrapPanel Margin="0,10,0,0"><Button x:Name="InstallRepair" Content="Reparar tudo" Background="White" Foreground="#111111"/><Button x:Name="InstallPortable" Content="Trazer tudo para a pasta do launcher"/><Button x:Name="InstallDefaults" Content="Usar pastas padrão"/></WrapPanel>
+        <Border Background="#151515" BorderBrush="#3A3A3A" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,12,0,0">
+         <DockPanel>
+          <Button DockPanel.Dock="Right" x:Name="InstallDiagnose" Content="Analisar último log" Padding="10,5" Margin="8,0,0,0"/>
+          <StackPanel><TextBlock Text="Diagnóstico do último log" FontWeight="SemiBold"/><TextBlock x:Name="InstallDiagnosis" Foreground="#BEBEBE" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0" Text="Clique em Analisar para procurar os erros conhecidos no log mais recente do motor."/></StackPanel>
+         </DockPanel>
+        </Border>
+        <Border x:Name="InstallNoteCard" Visibility="Collapsed" Background="#2A1518" BorderBrush="#A81D35" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,12,0,0">
+         <DockPanel>
+          <Button DockPanel.Dock="Right" x:Name="InstallLog" Content="Abrir log" Padding="8,4" Margin="8,0,0,0"/>
+          <TextBlock x:Name="InstallNote" TextWrapping="Wrap" Foreground="#F0D0D6"/>
+         </DockPanel>
+        </Border>
+        <WrapPanel Margin="0,12,0,0"><Button x:Name="InstallBack" Content="Voltar" Background="White" Foreground="#111111"/></WrapPanel>
+       </StackPanel>
+      </ScrollViewer>
+     </Border>
+    </StackPanel>
    </Grid>
  </DockPanel>
 </Window>
@@ -361,7 +461,7 @@ Add-Type -AssemblyName PresentationFramework
 $reader=[System.Xml.XmlNodeReader]::new($xaml)
 try {$window=[Windows.Markup.XamlReader]::Load($reader)} finally {$reader.Dispose()}
 $c=@{}
-foreach($name in 'SettingsNav','SettingsPage','SettingsDone','SettingsBack','InstallState','ProfileState','CacheState','Credits','Main','Authors','Status','Browse','Game','Profile','PrepareCpu','Portable','GcCache','PackPipelines','CacheStatus','VersionStamp','MouseKeys','OpenBindings','InputSettings','InputPage','InputBack','BindingRows','Sensitivity','SensitivityValue','Smoothing','SmoothingValue','InputTest','TestHint','TestLast','TestMouse','InputSave','RestoreInput','OpenInputFile','InputCancel','Play','Prepare','PrepareFull','CancelPrepare','Logs','CreditText','Full','ShaderCard','ShaderTrack','ShaderFill','ShaderEta','ShaderDetail','ShaderState','ResetShaders','ProfileHint'){$c[$name]=$window.FindName($name)}
+foreach($name in 'SettingsNav','SettingsPage','SettingsDone','SettingsBack','InstallState','ProfileState','CacheState','Credits','Main','Authors','Status','Browse','Game','Profile','PrepareCpu','Portable','GcCache','PackPipelines','CacheStatus','VersionStamp','MouseKeys','OpenBindings','InputSettings','InputPage','InputBack','BindingRows','Sensitivity','SensitivityValue','Smoothing','SmoothingValue','InputTest','TestHint','TestLast','TestMouse','InputSave','RestoreInput','OpenInputFile','InputCancel','Play','Prepare','PrepareFull','CancelPrepare','Logs','CreditText','Full','ShaderCard','ShaderTrack','ShaderFill','ShaderEta','ShaderDetail','ShaderState','ResetShaders','ProfileHint','InstallNav','InstallPage','InstallBack','InstallPickGame','InstallGameState','InstallCheckEngine','InstallOpenEngine','InstallEngineState','InstallFetchNvidia','InstallOpenNvidia','InstallNvidiaState','InstallPrepare','InstallOpenLog','InstallShaderState','InstallShortcuts','InstallShortcutState','InstallPortable','InstallDefaults','InstallRepair','InstallNoteCard','InstallNote','InstallLog','InstallPickData','InstallOpenData','InstallDataPath','InstallPickCache','InstallOpenCache','InstallCachePath','InstallPickNvidia','InstallOpenNvidiaDir','InstallNvidiaPath','InstallOpenConfig','InstallConfigPath','InstallPickCover','InstallOpenCover','InstallCoverPath','HardwareAdvice','ApplyAdvice','InstallDiagnose','InstallDiagnosis'){$c[$name]=$window.FindName($name)}
 $window.Title="Frankenstein v$appVersion"
 $c.VersionStamp.Text="Versão v$appVersion"
 $c.CreditText.Text=@"
@@ -399,7 +499,7 @@ $window.Add_SourceInitialized({
 function Show-LauncherPage([string]$Page){
     $next=$c[$Page]
     if($next.Visibility -eq 'Visible'){return}
-    foreach($section in 'Main','SettingsPage','InputPage','Authors'){ $c[$section].Visibility='Collapsed' }
+    foreach($section in 'Main','SettingsPage','InputPage','Authors','InstallPage'){ $c[$section].Visibility='Collapsed' }
     $next.Visibility='Visible'
     if([Windows.SystemParameters]::ClientAreaAnimation -and !$env:FRANKENSTEIN_PREVIEW){
         $fade=[Windows.Media.Animation.DoubleAnimation]::new(.7,1,[Windows.Duration]::new([TimeSpan]::FromMilliseconds(120)))
@@ -691,11 +791,16 @@ $c.SettingsNav.Add_Click({
     if($c.InputPage.Visibility -eq 'Visible'){
         if(Confirm-DiscardBindings){Cancel-BindingCapture; Show-LauncherPage 'SettingsPage'}
     }elseif($c.SettingsPage.Visibility -eq 'Visible'){Show-LauncherPage 'Main'}
-    else{Show-LauncherPage 'SettingsPage'}
+    else{ Show-LauncherPage 'SettingsPage'; try{Update-HardwareAdvice}catch{} }
 })
 $c.Credits.Add_Click({
     if($c.InputPage.Visibility -eq 'Visible' -and !(Confirm-DiscardBindings)){return}
     if($c.Authors.Visibility -eq 'Visible'){Show-LauncherPage 'Main'}else{Show-LauncherPage 'Authors'}
+})
+$c.InstallNav.Add_Click({
+    if($c.InputPage.Visibility -eq 'Visible' -and !(Confirm-DiscardBindings)){return}
+    if($c.InstallPage.Visibility -eq 'Visible'){Show-LauncherPage 'Main'}
+    else{Update-InstallPage; Show-LauncherPage 'InstallPage'}
 })
 $c.Full.Add_Click({Start-Process notepad.exe -ArgumentList ('"{0}"' -f (Join-Path $Repository 'LICENCA-e-CREDITOS.txt'))})
 $c.Browse.Add_Click({
@@ -715,8 +820,13 @@ if(Test-Path -LiteralPath $configPath){
             $c.PrepareCpu.SelectedIndex=if($idx -ge 0){$idx}else{0}
         }else{$c.PrepareCpu.SelectedIndex=0}
         if($null -ne $saved.MouseKeys){$c.MouseKeys.IsChecked=[bool]$saved.MouseKeys}else{$c.MouseKeys.IsChecked=$true}
+        foreach($key in 'DataDir','CacheDir','NvidiaDir','ConfigPath','CoverPath'){
+            if($saved.PSObject.Properties[$key] -and $saved.$key){$script:installPaths[$key]=[string]$saved.$key}
+        }
+        if($script:installPaths.CacheDir){$env:VICTORY_CACHE_DIR=$script:installPaths.CacheDir}
     } catch { $c.Status.Text='Selecione novamente a pasta do jogo.' }
 }
+if($script:configMigrated){$c.Status.Text=("Configuração migrada para {0}" -f $configPath)}
 # Primeira execução: tenta achar o jogo na própria pasta do launcher, em Content, ou na pasta pai.
 if([string]::IsNullOrWhiteSpace($c.Game.Text)){
     foreach($candidate in @($Repository,(Join-Path $Repository 'Content'),(Split-Path $Repository -Parent))){
@@ -757,14 +867,28 @@ function Show-ShaderProgress([double]$Fraction,[string]$Color='#32BA78') {
     }else{$c.ShaderFill.Width=$width}
 }
 
+function Invoke-CacheCommand([string[]]$Arguments) {
+    $cache=Get-ShaderCacheDirectory ([bool]$c.Portable.IsChecked)
+    if(!$cache){throw 'Cache não encontrado.'}
+    $previous=$env:VICTORY_CACHE_DIR
+    Push-Location $Repository
+    try {
+        $env:VICTORY_CACHE_DIR=$cache
+        $raw=& $runtime cache @Arguments 2>&1 | Out-String
+        if($LASTEXITCODE -ne 0){throw $raw.Trim()}
+        $raw
+    } finally {
+        $env:VICTORY_CACHE_DIR=$previous
+        Pop-Location
+    }
+}
+
 function Read-CacheMetrics {
     try {
         if(Get-Process victory -ErrorAction SilentlyContinue){return $null}
         $cache=Get-ShaderCacheDirectory ([bool]$c.Portable.IsChecked)
         if(!$cache -or !(Test-Path -LiteralPath (Join-Path $cache 'shaders'))){return $null}
-        $env:VICTORY_CACHE_DIR=$cache
-        $raw=& $runtime cache --status 2>&1 | Out-String
-        if($LASTEXITCODE -ne 0){return $null}
+        $raw=Invoke-CacheCommand @('--status')
         $v=@{}
         foreach($line in ($raw -split "`r?`n")){
             $pair=$line -split '=',2
@@ -861,9 +985,28 @@ $c.ResetShaders.Add_Click({
 $c.Portable.Add_Checked({if(!$script:working){Refresh-ShaderState; Update-InstallationSummary}})
 $c.Portable.Add_Unchecked({if(!$script:working){Refresh-ShaderState; Update-InstallationSummary}})
 $c.Game.Add_LostKeyboardFocus({if(!$script:working){Refresh-ShaderState}})
+function Get-ProfileDisplay {
+    if(!$c.Profile.SelectedItem){return ''}
+    $labels=@('Auto','Qualidade','Equilibrado','Leve')
+    if($c.Profile.SelectedIndex -eq 0){
+        try {
+            $advice=Get-HardwareAdvice
+            if($null -ne $advice.Index){
+                $script:profileResolutionTooltip=("GPU: {0} ({1}) · RAM: {2} → recomendado: {3}. {4}" -f $advice.Gpu,$advice.VramText,$advice.RamText,$labels[$advice.Index],$advice.Reason)
+                return ("Auto → {0}" -f $labels[$advice.Index])
+            }
+        } catch {}
+    }
+    $script:profileResolutionTooltip=''
+    return [string]$c.Profile.SelectedItem.Content
+}
+
 function Update-InstallationSummary {
     $c.InstallState.Text=if($c.Game.Text){'Pasta do jogo selecionada'}else{'Selecione a pasta do jogo em Configurações.'}
-    if($c.Profile.SelectedItem){$c.ProfileState.Text="Perfil · $($c.Profile.SelectedItem.Content)"}
+    if($c.Profile.SelectedItem){
+        $c.ProfileState.Text="Perfil · $(Get-ProfileDisplay)"
+        $c.ProfileState.ToolTip=$script:profileResolutionTooltip
+    }
     try {
         $cache=Get-ShaderCacheDirectory ([bool]$c.Portable.IsChecked)
         if($cache){
@@ -884,12 +1027,333 @@ function Update-InstallationSummary {
 $c.Game.Add_TextChanged({Update-InstallationSummary})
 $c.Profile.Add_SelectionChanged({Update-InstallationSummary})
 $c.SettingsBack.Add_Click({Show-LauncherPage 'Main'})
+
+# ---- Página Instalação: verificação dos cinco passos, pastas e atalhos ----
+function Get-NvidiaDirectory {
+    if($script:installPaths.NvidiaDir){return $script:installPaths.NvidiaDir}
+    Join-Path $Repository 'nvidia-sdk\Streamline\bin\x64'
+}
+function Get-MenuSettingsPath {
+    if($c.Portable.IsChecked){ return (Join-Path $portableHome 'victory-settings.txt') }
+    $menuHome=if($env:VICTORY_HOME){$env:VICTORY_HOME}else{Join-Path $env:LOCALAPPDATA 'victory'}
+    Join-Path $menuHome 'victory-settings.txt'
+}
+function Get-HardwareAdvice {
+    $gpu=$null; $vramMb=$null
+    try {
+        $smi=Get-Command nvidia-smi -ErrorAction SilentlyContinue
+        if($smi){
+            $line=& $smi.Source --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+            if($line -match '^\s*(.+?),\s*(\d+)\s*$'){ $gpu=$Matches[1].Trim(); $vramMb=[int]$Matches[2] }
+        }
+    } catch {}
+    if(!$vramMb){
+        try {
+            $vc=Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.AdapterRAM -gt 0 } | Sort-Object AdapterRAM -Descending | Select-Object -First 1
+            if($vc){ $gpu=$vc.Name; $vramMb=[math]::Round($vc.AdapterRAM/1MB) }
+        } catch {}
+    }
+    # WMI's AdapterRAM stops at 4 GB on many cards; the engine's own budget (last log) is truer when present.
+    $log=Get-LastEngineLog
+    if($log){
+        try {
+            $hit=Select-String -LiteralPath $log -Pattern "the card's own: budget (\d+) MB" | Select-Object -Last 1
+            if($hit -and [int]$hit.Matches[0].Groups[1].Value -gt [int]$vramMb){ $vramMb=[int]$hit.Matches[0].Groups[1].Value }
+        } catch {}
+    }
+    $ramGb=$null
+    try { $cs=Get-CimInstance Win32_ComputerSystem -ErrorAction Stop; $ramGb=[math]::Round($cs.TotalPhysicalMemory/1GB,0) } catch {}
+    $name=if($gpu){$gpu}else{'GPU não identificada'}
+    $vramText=if($vramMb){('{0:N1} GB' -f ($vramMb/1024))}else{'VRAM não lida'}
+    $ramText=if($ramGb){('{0} GB' -f $ramGb)}else{'RAM não lida'}
+    $index=$null; $reason=''
+    if($vramMb -and $ramGb){
+        if($vramMb -ge 9500 -and $ramGb -ge 24){$index=1; $reason='Series X 1440p com DLSS Quality e FG 2x: é o perfil medido na casa do Jason.'}
+        elseif($vramMb -ge 7500 -and $ramGb -ge 16){$index=2; $reason='Equilibrado: Series S com DLSS Quality cabe em 8–10 GB de VRAM e 16 GB de RAM.'}
+        else{$index=3; $reason='Leve: menos VRAM e sem Frame Generation, para 8 GB ou 16 GB de RAM.'}
+    }
+    [pscustomobject]@{Gpu=$name;VramMb=$vramMb;RamGb=$ramGb;VramText=$vramText;RamText=$ramText;Index=$index;Reason=$reason}
+}
+function Update-HardwareAdvice {
+    $advice=Get-HardwareAdvice
+    $labels=@('Auto','Qualidade','Equilibrado','Leve')
+    if($null -eq $advice.Index){
+        $c.HardwareAdvice.Text=("GPU: {0} ({1}) · RAM: {2}. Não foi possível recomendar." -f $advice.Gpu,$advice.VramText,$advice.RamText)
+        $c.HardwareAdvice.Tag=$null; $c.ApplyAdvice.IsEnabled=$false; return
+    }
+    $c.HardwareAdvice.Text=("GPU: {0} ({1}) · RAM: {2} → recomendado: {3}. {4}" -f $advice.Gpu,$advice.VramText,$advice.RamText,$labels[$advice.Index],$advice.Reason)
+    $c.HardwareAdvice.Tag=$advice.Index
+    $c.ApplyAdvice.IsEnabled=($c.Profile.SelectedIndex -ne $advice.Index)
+}
+function Get-LastEngineLog {
+    $candidates=@()
+    foreach($dir in @((Join-Path $env:LOCALAPPDATA 'victory\logs'),(Join-Path $Repository 'logs'))){
+        if(!(Test-Path -LiteralPath $dir)){continue}
+        $candidates += Get-ChildItem -LiteralPath $dir -Filter 'victory-nvidia-*.log' -File -ErrorAction SilentlyContinue
+    }
+    $candidates=$candidates | Sort-Object LastWriteTime -Descending
+    foreach($file in $candidates){
+        try{ if(Select-String -LiteralPath $file.FullName -Pattern 'draws/frame' -SimpleMatch -Quiet){ return $file.FullName } }catch{}
+    }
+    if($candidates.Count -gt 0){ return $candidates[0].FullName }
+    $null
+}
+function Get-LogDiagnosis {
+    $path=Get-LastEngineLog
+    if(!$path){ return [pscustomobject]@{Text='Nenhum log do motor encontrado ainda. Jogue ou prepare uma vez para gerar o primeiro.';Severity='Info';Path=$null} }
+    $count=@(Select-String -LiteralPath $path -Pattern '0x8007000E' -SimpleMatch -ErrorAction SilentlyContinue).Count
+    $removed=@(Select-String -LiteralPath $path -Pattern '0x887A0005','0x887A0006' -SimpleMatch -ErrorAction SilentlyContinue).Count
+    $capped=@(Select-String -LiteralPath $path -Pattern 'host view heap capped at' -SimpleMatch -ErrorAction SilentlyContinue).Count
+    $budget=@(Select-String -LiteralPath $path -Pattern 'above the budget','over budget' -SimpleMatch -ErrorAction SilentlyContinue).Count
+    $dll=@(Select-String -LiteralPath $path -Pattern 'outside the host policy' -SimpleMatch -ErrorAction SilentlyContinue).Count
+    $parts=@(); $worst='Info'
+    if($removed -gt 0){
+        $parts+=("Placa removida (0x887A0005/6): {0} ocorrência(s). Feche navegador/overlays, aumente o pagefile e use Equilibrado ou Leve." -f $removed)
+        $worst='Erro'
+    }
+    if($count -gt 0){
+        $parts+=("Recusa de pipeline 0x8007000E: {0}. É o PSO 7f61193d2c0e5f22 conhecido do driver 621.40 — não impede jogar; anote se aparecer no meio da partida." -f $count)
+        if($worst -eq 'Info'){$worst='Aviso'}
+    }
+    if($budget -gt 0){
+        $parts+=("VRAM acima do orçamento: {0}. Reduza o perfil (Equilibrado/Leve) ou o Texture Room." -f $budget)
+        if($worst -eq 'Info'){$worst='Aviso'}
+    }
+    if($dll -gt 0){ $parts+=("DLL fora da política do host: {0} (ex.: FidelityFX da AMD). Sem uso de FSR, pode ignorar." -f $dll) }
+    if($capped -gt 0){ $parts+='Heap de descritores capado (normal na NVIDIA): o motor lê o null slot; sem ação.' }
+    if($parts.Count -eq 0){ $parts+='Nenhum dos erros conhecidos apareceu no último log. Se algo falhou, use "Abrir log" para ver a última linha.' }
+    [pscustomobject]@{Text=($parts -join ' ');Severity=$worst;Path=$path}
+}
+function Show-LogDiagnosis {
+    $d=Get-LogDiagnosis
+    $c.InstallDiagnosis.Text=$d.Text
+    $c.InstallDiagnosis.Foreground=switch($d.Severity){'Erro'{'#FF6B6B'}'Aviso'{'#E0B341'}default{'#BEBEBE'}}
+    if($d.Path){$c.InstallLog.ToolTip=$d.Path}
+}
+function Show-InstallNote([string]$Text) {
+    if([string]::IsNullOrWhiteSpace($Text)){$c.InstallNoteCard.Visibility='Collapsed';return}
+    $c.InstallNote.Text=$Text
+    $c.InstallNoteCard.Visibility='Visible'
+}
+function Get-InstallStatus {
+    $gameOk=$false; $gameText='Nenhuma pasta escolhida.'
+    if(![string]::IsNullOrWhiteSpace($c.Game.Text)){
+        try{$gameText=Resolve-GameDirectory $c.Game.Text; $gameOk=$true}catch{$gameText=$_.Exception.Message}
+    }
+    $engineOk=Test-Path -LiteralPath $runtime -PathType Leaf
+    $engineText=if($engineOk){('v{0} · {1} · {2}' -f $appVersion,(Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash.Substring(0,12),$runtime)}else{'Não encontrado em '+$runtime}
+    $nvidia=Get-NvidiaDirectory
+    $dlss=Test-Path -LiteralPath (Join-Path $nvidia 'nvngx_dlss.dll') -PathType Leaf
+    $dlssg=Test-Path -LiteralPath (Join-Path $nvidia 'nvngx_dlssg.dll') -PathType Leaf
+    $nvidiaOk=$dlss -and $dlssg
+    $nvidiaText=if($nvidiaOk){'DLSS e geração de quadros presentes · '+$nvidia}elseif($dlss){'Falta nvngx_dlssg.dll · '+$nvidia}else{'Arquivos ausentes · '+$nvidia}
+    $cache=Get-ShaderCacheDirectory ([bool]$c.Portable.IsChecked)
+    $shaderOk=$false; $shaderText='Cache não definido.'
+    if($cache){
+        $total=0
+        try{$m=Get-Content -LiteralPath (Join-Path $cache 'frankenstein-preparo.json') -Raw|ConvertFrom-Json; $total=[int]$m.Shaders}catch{}
+        $has=Test-Path -LiteralPath (Join-Path $cache 'shaders') -PathType Container
+        $shaderOk=$has
+        $shaderText=if($has -and $total -gt 0){('{0:N0} shaders preparados · {1}' -f $total,$cache)}elseif($has){'Cache com shaders (contagem não registrada) · '+$cache}else{'Sem preparo concluído · '+$cache}
+    }
+    $desktop=Join-Path ([Environment]::GetFolderPath('Desktop')) 'Frankenstein.lnk'
+    $menu=Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Frankenstein.lnk'
+    $shortcutOk=(Test-Path -LiteralPath $desktop) -and (Test-Path -LiteralPath $menu)
+    $shortcutText=if($shortcutOk){'Área de trabalho e Menu Iniciar'}else{'Atalhos ausentes: clique em Refazer atalhos.'}
+    [pscustomobject]@{GameOk=$gameOk;GameText=$gameText;EngineOk=$engineOk;EngineText=$engineText;NvidiaOk=$nvidiaOk;NvidiaText=$nvidiaText;ShaderOk=$shaderOk;ShaderText=$shaderText;ShortcutOk=$shortcutOk;ShortcutText=$shortcutText}
+}
+function Set-InstallLine($Block,[bool]$Ok,[string]$Text) {
+    $Block.Text=("{0}  {1}" -f $(if($Ok){'✓'}else{'✗'}),$Text)
+    $Block.Foreground=if($Ok){'#32BA78'}else{'#FF6B6B'}
+}
+function Update-InstallPage {
+    $s=Get-InstallStatus
+    Set-InstallLine $c.InstallGameState $s.GameOk $s.GameText
+    Set-InstallLine $c.InstallEngineState $s.EngineOk $s.EngineText
+    Set-InstallLine $c.InstallNvidiaState $s.NvidiaOk $s.NvidiaText
+    Set-InstallLine $c.InstallShaderState $s.ShaderOk $s.ShaderText
+    Set-InstallLine $c.InstallShortcutState $s.ShortcutOk $s.ShortcutText
+    $c.InstallDataPath.Text=if($script:installPaths.DataDir){$script:installPaths.DataDir}else{Join-Path (Join-Path $env:LOCALAPPDATA 'victory') 'data'}
+    $c.InstallCachePath.Text=if($script:installPaths.CacheDir){$script:installPaths.CacheDir}else{[string](Get-ShaderCacheDirectory $false)}
+    $c.InstallNvidiaPath.Text=Get-NvidiaDirectory
+    $c.InstallConfigPath.Text=Get-MenuSettingsPath
+    $c.InstallCoverPath.Text=if($script:installPaths.CoverPath){$script:installPaths.CoverPath}else{'sem capa escolhida'}
+}
+function Save-AppConfig {
+    $gamePath=$c.Game.Text
+    try{$gamePath=Resolve-GameDirectory $c.Game.Text}catch{}
+    $preparePercent=$prepareCpuPercents[[Math]::Max(0,[Math]::Min($prepareCpuPercents.Count-1,$c.PrepareCpu.SelectedIndex))]
+    $object=@{GamePath=$gamePath;ProfileIndex=$c.Profile.SelectedIndex;Portable=[bool]$c.Portable.IsChecked;MouseKeys=[bool]$c.MouseKeys.IsChecked;PreparePercent=$preparePercent}
+    foreach($key in $script:installPaths.Keys){$object[$key]=$script:installPaths[$key]}
+    $object | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+}
+function Choose-Folder([string]$Title,[string]$Current) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog=New-Object Windows.Forms.FolderBrowserDialog
+    $dialog.Description=$Title
+    if($Current -and (Test-Path -LiteralPath $Current -PathType Container)){$dialog.SelectedPath=$Current}
+    try{if($dialog.ShowDialog() -eq 'OK'){return $dialog.SelectedPath}}finally{$dialog.Dispose()}
+    $null
+}
+function Set-InstallPath([string]$Key,[string]$Title) {
+    $path=Choose-Folder $Title ([string]$script:installPaths[$Key])
+    if(!$path){return}
+    $script:installPaths[$Key]=$path
+    if($Key -eq 'CacheDir'){$env:VICTORY_CACHE_DIR=$path; Refresh-ShaderState}
+    Save-AppConfig
+    Update-InstallPage
+    Show-InstallNote ''
+}
+function Open-InstallPath([string]$Key,[string]$Default) {
+    $path=if($script:installPaths[$Key]){$script:installPaths[$Key]}else{$Default}
+    if($path -and (Test-Path -LiteralPath $path)){Start-Process explorer.exe -ArgumentList ('"{0}"' -f $path)}
+    else{Show-InstallNote ("Pasta não encontrada: {0}" -f $path)}
+}
+function Set-InstallShortcuts {
+    $target=Join-Path $Repository 'Frankenstein.exe'
+    if(!(Test-Path -LiteralPath $target -PathType Leaf)){throw 'Frankenstein.exe não encontrado na raiz.'}
+    $shell=New-Object -ComObject WScript.Shell
+    $places=@((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Frankenstein.lnk'),(Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Frankenstein.lnk'))
+    foreach($place in $places){
+        New-Item -ItemType Directory -Path (Split-Path -Parent $place) -Force | Out-Null
+        $link=$shell.CreateShortcut($place)
+        $link.TargetPath=$target
+        $link.WorkingDirectory=$Repository
+        $link.IconLocation=Join-Path $PSScriptRoot 'Frankenstein.ico'
+        $link.Description='Frankenstein — VIctory para NVIDIA'
+        $link.Save()
+    }
+    '{0} atalhos criados.' -f $places.Count
+}
+$script:installProc=$null
+$script:installLog=$null
+$script:installTimer=[Windows.Threading.DispatcherTimer]::new()
+$script:installTimer.Interval=[TimeSpan]::FromSeconds(2)
+$script:installTimer.Add_Tick({
+    if($script:installProc -and $script:installProc.HasExited){
+        $script:installTimer.Stop()
+        $code=$script:installProc.ExitCode
+        $script:installProc.Dispose(); $script:installProc=$null
+        $c.InstallFetchNvidia.IsEnabled=$true
+        Update-InstallPage
+        if($code -eq 0){Show-InstallNote 'Arquivos da NVIDIA baixados e verificados. O passo III está pronto.'}
+        else{$c.InstallNoteCard.Visibility='Visible'; $c.InstallNote.Text=("O download parou (exit code {0}). Detalhes em {1}" -f $code,$script:installLog)}
+    }
+})
+$c.InstallBack.Add_Click({Show-LauncherPage 'Main'})
+$c.InstallPickGame.Add_Click({
+    $path=Choose-Folder 'Pasta do jogo (game_scarlett_master.exe)' $c.Game.Text
+    if($path){$c.Game.Text=$path; try{Save-AppConfig; Update-InstallationSummary; $c.Status.Text='Pasta do jogo: '+$path}catch{$c.Status.Text=$_.Exception.Message}; Update-InstallPage}
+})
+$c.InstallCheckEngine.Add_Click({try{Update-InstallPage; Show-InstallNote ((Get-InstallStatus).EngineText)}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallOpenEngine.Add_Click({try{if(Test-Path -LiteralPath $runtime){Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $runtime)}else{throw 'Motor não encontrado.'}}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallFetchNvidia.Add_Click({
+    try{
+        if($script:installProc -and !$script:installProc.HasExited){throw 'O download já está em andamento.'}
+        $fetch=Join-Path $Repository 'scripts\get-nvidia-sdks.ps1'
+        if(!(Test-Path -LiteralPath $fetch)){throw 'get-nvidia-sdks.ps1 não encontrado.'}
+        New-Item -ItemType Directory -Path $appLogs -Force | Out-Null
+        $script:installLog=Join-Path $appLogs ('nvidia-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log')
+        Show-InstallNote ("Baixando os arquivos da NVIDIA... o progresso vai para {0}" -f $script:installLog)
+        $script:installProc=Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -To "{1}"' -f $fetch,(Get-NvidiaDirectory)) -WindowStyle Hidden -PassThru -RedirectStandardOutput $script:installLog -RedirectStandardError ($script:installLog+'.err')
+        [void]$script:installProc.Handle
+        $script:installTimer.Start()
+        $c.InstallFetchNvidia.IsEnabled=$false
+    }catch{Show-InstallNote $_.Exception.Message}
+})
+$c.InstallOpenNvidia.Add_Click({try{Open-InstallPath 'NvidiaDir' (Get-NvidiaDirectory)}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallPrepare.Add_Click({try{Start-LauncherAction 'Prepare'; Show-LauncherPage 'Main'; Show-InstallNote ''}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallOpenLog.Add_Click({try{if($script:installLog -and (Test-Path -LiteralPath $script:installLog)){Start-Process notepad.exe -ArgumentList ('"{0}"' -f $script:installLog)}else{Start-Process explorer.exe -ArgumentList ('"{0}"' -f $appLogs)}}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallShortcuts.Add_Click({try{Show-InstallNote (Set-InstallShortcuts); Update-InstallPage}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallPickData.Add_Click({try{Set-InstallPath 'DataDir' 'Pasta de dados (saves e logs)'}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallOpenData.Add_Click({try{Open-InstallPath 'DataDir' (Join-Path (Join-Path $env:LOCALAPPDATA 'victory') 'data')}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallPickCache.Add_Click({try{Set-InstallPath 'CacheDir' 'Pasta do cache de shaders'}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallOpenCache.Add_Click({try{Open-InstallPath 'CacheDir' ([string](Get-ShaderCacheDirectory $false))}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallPickNvidia.Add_Click({try{Set-InstallPath 'NvidiaDir' 'Pasta dos arquivos da NVIDIA (bin\x64)'}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallOpenNvidiaDir.Add_Click({try{Open-InstallPath 'NvidiaDir' (Get-NvidiaDirectory)}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallOpenConfig.Add_Click({try{$path=Get-MenuSettingsPath; if(Test-Path -LiteralPath $path){Start-Process notepad.exe -ArgumentList ('"{0}"' -f $path)}else{Start-Process explorer.exe -ArgumentList ('"{0}"' -f (Split-Path -Parent $path))}}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallPickCover.Add_Click({try{Set-InstallPath 'CoverPath' 'Pasta da capa do launcher'}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallOpenCover.Add_Click({try{Open-InstallPath 'CoverPath' $PSScriptRoot}catch{Show-InstallNote $_.Exception.Message}})
+$c.InstallRepair.Add_Click({
+    try{
+        $notes=@()
+        $s=Get-InstallStatus
+        if(-not $s.ShortcutOk){$notes+=(Set-InstallShortcuts)}
+        if(-not $s.NvidiaOk){
+            $c.InstallFetchNvidia.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+            $notes+='Arquivos da NVIDIA: download iniciado.'
+        }
+        if(-not $s.ShaderOk){
+            Start-LauncherAction 'Prepare'
+            $notes+='Preparo de shaders iniciado.'
+            Show-LauncherPage 'Main'
+        }
+        Update-InstallPage
+        Show-InstallNote (($notes -join ' '))
+    }catch{Show-InstallNote $_.Exception.Message}
+})
+$c.InstallPortable.Add_Click({
+    try{
+        $choice=[Windows.MessageBox]::Show($window,'Copiar configurações, bindings e os saves atuais para a pasta do launcher? O progresso existente será copiado e um backup será mantido.','Frankenstein','YesNo','Question')
+        if($choice -ne 'Yes'){return}
+        $appHome=Join-Path $PSScriptRoot 'frankenstein'
+        $oldData=Join-Path (Join-Path $env:LOCALAPPDATA 'victory') 'data'
+        $newData=Join-Path $appHome 'data'
+        $newGame=Join-Path $newData '7952987A'
+        $oldGame=Join-Path $oldData '7952987A'
+        $hadData=Test-Path -LiteralPath $newGame
+        if($hadData){
+            $safety=Join-Path $appHome ('data-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+            Copy-Item -LiteralPath $newData -Destination $safety -Recurse -Force
+        }
+        foreach($sub in 'cache','data'){New-Item -ItemType Directory -Path (Join-Path $appHome $sub) -Force | Out-Null}
+        if(Test-Path -LiteralPath $configPath){Copy-Item -LiteralPath $configPath -Destination (Join-Path $appHome 'Frankenstein-local.json') -Force}
+        $bindings=Get-BindingsPath
+        if(Test-Path -LiteralPath $bindings){Copy-Item -LiteralPath $bindings -Destination (Join-Path $appHome 'bindings.ini') -Force}
+        if(Test-Path -LiteralPath $oldGame){
+            if($hadData){Move-Item -LiteralPath $newGame -Destination ($newGame + '-antes-migracao-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) -Force}
+            New-Item -ItemType Directory -Path $newData -Force | Out-Null
+            Copy-Item -LiteralPath $oldGame -Destination $newData -Recurse -Force
+        }
+        $c.Portable.IsChecked=$true
+        $script:installPaths.Remove('CacheDir'); $script:installPaths.Remove('DataDir')
+        Save-AppConfig; Refresh-ShaderState; Update-InstallPage
+        $savesNote=if(Test-Path -LiteralPath (Join-Path $newData '7952987A\saves')){'saves copiados para o modo portátil'}else{'sem saves locais para copiar'}
+        Show-InstallNote ("Modo portátil ligado: dados e cache em {0}; {1}." -f $appHome,$savesNote)
+    }catch{Show-InstallNote $_.Exception.Message}
+})
+$c.InstallDefaults.Add_Click({
+    try{
+        $script:installPaths.Clear()
+        if($env:VICTORY_CACHE_DIR){Remove-Item Env:VICTORY_CACHE_DIR -ErrorAction SilentlyContinue}
+        $c.Portable.IsChecked=$false
+        Save-AppConfig; Refresh-ShaderState; Update-InstallPage
+        Show-InstallNote 'Pastas padrão restauradas.'
+    }catch{Show-InstallNote $_.Exception.Message}
+})
+$c.ApplyAdvice.Add_Click({
+    try{
+        $idx=$c.HardwareAdvice.Tag
+        if($null -eq $idx){return}
+        $c.Profile.SelectedIndex=[int]$idx
+        Set-ProfileHint
+        Update-InstallationSummary
+        Save-AppConfig
+        Update-HardwareAdvice
+        $c.HardwareAdvice.Foreground='#32BA78'
+        $c.HardwareAdvice.Text=("Perfil aplicado: {0}. {1}" -f @('Auto','Qualidade','Equilibrado','Leve')[[int]$idx],$c.ProfileHint.Text)
+    }catch{$c.Status.Text=$_.Exception.Message}
+})
+$c.InstallDiagnose.Add_Click({
+    try{Show-LogDiagnosis}
+    catch{$c.InstallDiagnosis.Text=$_.Exception.Message}
+})
 $c.SettingsDone.Add_Click({
     try {
         $gameDirectory=Resolve-GameDirectory $c.Game.Text
         $preparePercent=$prepareCpuPercents[[Math]::Max(0,[Math]::Min($prepareCpuPercents.Count-1,$c.PrepareCpu.SelectedIndex))]
-        @{GamePath=$gameDirectory;ProfileIndex=$c.Profile.SelectedIndex;Portable=[bool]$c.Portable.IsChecked;MouseKeys=[bool]$c.MouseKeys.IsChecked;PreparePercent=$preparePercent} |
-            ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+        $null=Resolve-GameDirectory $c.Game.Text
+        Save-AppConfig
         Refresh-ShaderState
         $c.Status.Text='Configurações salvas.'
         Show-LauncherPage 'Main'
@@ -906,20 +1370,17 @@ $c.GcCache.Add_Click({
     if($script:working){return}
     if(Get-Process victory -ErrorAction SilentlyContinue){$c.Status.Text='Feche o jogo antes do GC.';return}
     try {
-        $cache=Get-ShaderCacheDirectory $Portable.IsPresent
+        $cache=Get-ShaderCacheDirectory ([bool]$c.Portable.IsChecked)
         if(!$cache){throw 'Cache não encontrado.'}
-        $env:VICTORY_CACHE_DIR=$cache
-        $dry=& $runtime cache 2>&1 | Out-String
-        if($LASTEXITCODE -ne 0){throw ("GC falhou: "+$dry.Trim())}
+        $dry=Invoke-CacheCommand @()
         if($dry -notmatch 'stale'){throw 'O runtime não retornou o estado do GC.'}
-        if($dry -match '0 stale'){
+        if($dry -match '\b0\s+stale\b'){
             $c.Status.Text='Nada a limpar no cache de shaders.'
             return
         }
         $choice=[Windows.MessageBox]::Show($window,($dry.Trim()+"`n`nRemover essas entradas órfãs? Elas serão re-traduzidas se o jogo precisar."),'Limpar cache antigo','YesNo','Question')
         if($choice -ne 'Yes'){return}
-        $applied=& $runtime cache --apply 2>&1 | Out-String
-        if($LASTEXITCODE -ne 0){throw ("GC falhou: "+$applied.Trim())}
+        $applied=Invoke-CacheCommand @('--apply')
         $c.Status.Text=($applied.Trim().Split("`n") | Select-Object -Last 1)
         Refresh-ShaderState
     } catch {$c.Status.Text=$_.Exception.Message}
@@ -928,19 +1389,16 @@ $c.PackPipelines.Add_Click({
     if($script:working){return}
     if(Get-Process victory -ErrorAction SilentlyContinue){$c.Status.Text='Feche o jogo antes de compactar.';return}
     try {
-        $cache=Get-ShaderCacheDirectory $Portable.IsPresent
+        $cache=Get-ShaderCacheDirectory ([bool]$c.Portable.IsChecked)
         if(!$cache){throw 'Cache não encontrado.'}
-        $env:VICTORY_CACHE_DIR=$cache
-        $dry=& $runtime cache --compact 2>&1 | Out-String
-        if($LASTEXITCODE -ne 0){throw ("Compactação falhou: "+$dry.Trim())}
+        $dry=Invoke-CacheCommand @('--compact')
         if($dry -match 'already compact'){
             $c.Status.Text='Pipelines já estão compactados.'
             return
         }
         $choice=[Windows.MessageBox]::Show($window,($dry.Trim()+"`n`nReescrever agora? O arquivo antigo fica como .bak."),'Compactar pipelines','YesNo','Question')
         if($choice -ne 'Yes'){return}
-        $applied=& $runtime cache --compact --apply 2>&1 | Out-String
-        if($LASTEXITCODE -ne 0){throw ("Compactação falhou: "+$applied.Trim())}
+        $applied=Invoke-CacheCommand @('--compact','--apply')
         $c.Status.Text=($applied.Trim().Split("`n") | Select-Object -Last 1)
         Refresh-ShaderState
     } catch {$c.Status.Text=$_.Exception.Message}
@@ -949,11 +1407,9 @@ $c.CacheStatus.Add_Click({
     if($script:working){return}
     if(Get-Process victory -ErrorAction SilentlyContinue){$c.Status.Text='Feche o jogo antes de ver o status.';return}
     try {
-        $cache=Get-ShaderCacheDirectory $Portable.IsPresent
+        $cache=Get-ShaderCacheDirectory ([bool]$c.Portable.IsChecked)
         if(!$cache){throw 'Cache não encontrado.'}
-        $env:VICTORY_CACHE_DIR=$cache
-        $raw=& $runtime cache --status 2>&1 | Out-String
-        if($LASTEXITCODE -ne 0){throw ("Status falhou: "+$raw.Trim())}
+        $raw=Invoke-CacheCommand @('--status')
         $v=@{}
         foreach($line in ($raw -split "`r?`n")){
             $pair=$line -split '=',2
@@ -969,7 +1425,7 @@ $c.CacheStatus.Add_Click({
             elseif($missing -gt 0){'Quase completo: faltam '+$missing+' shader(s)'}
             else{'Shaders completos para o que já foi jogado'}
         $warmText=if($pipes -gt 0){'Warm registrado: '+$warm+' de '+$pipes+' pipelines conhecidos'}else{'Sem lista de pipelines ainda'}
-        $msg="Cache: $cache`n`nShaders traduzidos: $cached de $known ($pct%)`nShaders faltando: $missing`nEntradas antigas: $stale`n`n$warmText`nPipelines com falha: $bad`nBiblioteca de PSOs: $hostMb MB`n`nStatus: $label"
+        $msg="Cache: $cache`n`nShaders atendidos: $cached de $known ($pct%)`nShaders faltando: $missing`nEntradas antigas: $stale`n`n$warmText`nPipelines com falha: $bad`nBiblioteca de PSOs: $hostMb MB`n`nStatus: $label"
         [Windows.MessageBox]::Show($window,$msg,'Status do cache','OK','Information') | Out-Null
         $c.Status.Text=$label
     } catch {$c.Status.Text=$_.Exception.Message}
@@ -987,12 +1443,13 @@ $timer.Add_Tick({
         $script:child.WaitForExit()
         $code=$script:child.ExitCode
         $script:child.Dispose()
+        $script:child=$null
         $c.Status.Text=if($null -eq $code){'Resultado indisponível. Abra os logs.'}elseif($code -eq 0){
-            if($script:mode -eq 'Prepare'){'Preparo rápido concluído (shaders prontos; warm opcional).'}
-            elseif($script:mode -eq 'PrepareFull'){'Preparo completo concluído (shaders + pipelines).'}
+            if($script:mode -eq 'Prepare'){'Preparo rápido concluído. Confira a cobertura do cache.'}
+            elseif($script:mode -eq 'PrepareFull'){'Preparo completo concluído. Confira a cobertura e as falhas.'}
             else{'Jogo encerrado.'}
         }else{"Falha (código $code). Abra o log da operação."}
-        if($script:mode -in @('Prepare','PrepareFull')){Save-PrepareTotal}
+        if($code -eq 0 -and $script:mode -in @('Prepare','PrepareFull')){Save-PrepareTotal}
         $script:working=$false
         $c.CancelPrepare.Visibility='Collapsed'
         $c.ResetShaders.IsEnabled=$true
@@ -1001,6 +1458,14 @@ $timer.Add_Tick({
     }else{
         $seconds=[int]((Get-Date)-$script:began).TotalSeconds
         $c.Status.Text="$script:activity · $seconds s"
+        if($script:mode -eq 'Play' -and !$script:effectiveProfile){
+            $effective=Get-Content -LiteralPath $script:childLog -TotalCount 35 -ErrorAction SilentlyContinue |
+                Where-Object {$_ -like 'VICTORY_PROFILE_EFFECTIVE: *'} | Select-Object -First 1
+            if($effective){
+                $c.ProfileState.Text=$effective.Substring('VICTORY_PROFILE_EFFECTIVE: '.Length)
+                $script:effectiveProfile=$true
+            }
+        }
         if($script:mode -in @('Prepare','PrepareFull')){
             $progress=Get-PrepareProgress $script:childLog
             if($progress){
@@ -1014,7 +1479,7 @@ $timer.Add_Tick({
                 }
                 if($total -gt 0){
                     $missing=[Math]::Max(0,$total-$progress.Current)
-                    $c.ShaderState.Text=('Traduzidos: {0:N0} / {1:N0}' -f $progress.Current,$total)
+                    $c.ShaderState.Text=('Shaders atendidos: {0:N0} / {1:N0}' -f $progress.Current,$total)
                     $c.ShaderEta.Text=if($missing -gt 0){('Faltam {0:N0}' -f $missing)}else{'Shaders OK'}
                     Show-ShaderProgress ([Math]::Min(1.0,$progress.Current/[double]$total)) '#32BA78'
                     $detail=@()
@@ -1023,14 +1488,14 @@ $timer.Add_Tick({
                     if($null -ne $progress.Failed -and $progress.Failed -gt 0){$detail+=('{0:N0} não traduzem.' -f $progress.Failed)}
                     $c.ShaderDetail.Text=$detail -join ' '
                 }else{
-                    $c.ShaderState.Text=('Traduzidos: {0:N0}' -f $progress.Current)
+                    $c.ShaderState.Text=('Shaders atendidos: {0:N0}' -f $progress.Current)
                     $c.ShaderEta.Text='Total ainda não medido'
                     $c.ShaderDetail.Text='O total da última preparação ainda não foi encontrado; a contagem de traduzidos está ao vivo.'
                     $phase=($seconds % 14)/14.0
                     Show-ShaderProgress (.17 + .12*[Math]::Sin($phase*6.283)) '#32BA78'
                 }
             }elseif($script:prepareTotal -gt 0){
-                $c.ShaderState.Text=('Traduzidos: 0 / {0:N0}' -f $script:prepareTotal)
+                $c.ShaderState.Text=('Shaders atendidos: 0 / {0:N0}' -f $script:prepareTotal)
                 $c.ShaderEta.Text=('Faltam {0:N0}' -f $script:prepareTotal)
                 $c.ShaderDetail.Text='Preparo iniciado; a primeira linha de progresso deve aparecer em instantes.'
                 Show-ShaderProgress 0 '#32BA78'
@@ -1048,13 +1513,67 @@ $timer.Add_Tick({
         }
     }
 })
+function Get-ActiveDataDirectory {
+    if($script:installPaths.DataDir){return [string]$script:installPaths.DataDir}
+    if($c.Portable.IsChecked){return (Join-Path $portableHome 'data')}
+    return (Join-Path (Join-Path $env:LOCALAPPDATA 'victory') 'data')
+}
+
+function Get-LatestSaveStamp([string]$DataDir) {
+    $root=Join-Path $DataDir '7952987A\saves'
+    if(!(Test-Path -LiteralPath $root)){return $null}
+    $players=Get-ChildItem -LiteralPath $root -Recurse -Directory -Filter 'Player~*' -ErrorAction SilentlyContinue
+    if(!$players){return $null}
+    return ($players | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
+}
+
+function Backup-GameData([string]$DataDir) {
+    $gameData=Join-Path $DataDir '7952987A'
+    if(!(Test-Path -LiteralPath $gameData)){return $null}
+    $root=Join-Path (Join-Path $env:LOCALAPPDATA 'victory') 'save-backups'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $stamp=Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+    $target=Join-Path $root $stamp
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+    foreach($sub in 'saves','storage'){
+        $src=Join-Path $gameData $sub
+        if(Test-Path -LiteralPath $src){Copy-Item -LiteralPath $src -Destination $target -Recurse -Force}
+    }
+    $old=Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -Skip 20
+    foreach($dir in $old){Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue}
+    return $target
+}
+
+function Assert-SaveDirectory([string]$DataDir) {
+    $current=Get-LatestSaveStamp $DataDir
+    if($current){return}
+    $local=Join-Path (Join-Path $env:LOCALAPPDATA 'victory') 'data'
+    $portable=Join-Path $portableHome 'data'
+    $other=if(([IO.Path]::GetFullPath($DataDir) -eq [IO.Path]::GetFullPath($local))){$portable}else{$local}
+    $otherStamp=Get-LatestSaveStamp $other
+    if($otherStamp){
+        throw ("A pasta de dados atual ({0}) nao tem save, mas ha progresso em {1}. Desmarque o modo portatil ou use a pasta que tem os saves antes de jogar." -f $DataDir,$other)
+    }
+}
+
 function Start-LauncherAction([string]$Mode){
     try{
         $path=Resolve-GameDirectory $c.Game.Text
         if(Get-Process victory -ErrorAction SilentlyContinue){throw 'Já existe uma sessão do VIctory aberta.'}
+        $dataDir=Get-ActiveDataDirectory
+        if($Mode -eq 'Play'){
+            Assert-SaveDirectory $dataDir
+            $backup=Backup-GameData $dataDir
+            if($backup){$c.Status.Text=("Backup dos saves: {0}" -f $backup)}
+            $env:VICTORY_DATA_DIR=$dataDir
+        }
         $preparePercent=$prepareCpuPercents[[Math]::Max(0,[Math]::Min($prepareCpuPercents.Count-1,$c.PrepareCpu.SelectedIndex))]
-        @{GamePath=$path;ProfileIndex=$c.Profile.SelectedIndex;Portable=[bool]$c.Portable.IsChecked;MouseKeys=[bool]$c.MouseKeys.IsChecked;PreparePercent=$preparePercent} |
-            ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+        Save-AppConfig
+        if($script:installPaths.DataDir){$env:VICTORY_DATA_DIR=$script:installPaths.DataDir}
+        if($script:installPaths.CacheDir){$env:VICTORY_CACHE_DIR=$script:installPaths.CacheDir}
+        if($script:installPaths.NvidiaDir){$env:VICTORY_STREAMLINE_DIR=$script:installPaths.NvidiaDir}
+        if($script:installPaths.ConfigPath){$env:VICTORY_CONFIG=$script:installPaths.ConfigPath}
         $profileName=@('auto','quality','balanced','light')[$c.Profile.SelectedIndex]
         $actionArg=if($Mode -eq 'PrepareFull'){'Prepare'}else{$Mode}
         $argsText='-NoProfile -File "{0}" -Repository "{1}" -Action {2} -GamePath "{3}" -Profile {4}' -f $PSCommandPath,$Repository,$actionArg,$path,$profileName
@@ -1072,12 +1591,13 @@ function Start-LauncherAction([string]$Mode){
         $script:child=Start-Process powershell.exe -ArgumentList $argsText -WindowStyle Hidden -PassThru -RedirectStandardOutput $script:childLog -RedirectStandardError (Join-Path $appLogs "launcher-$stamp.err.log")
         [void]$script:child.Handle
         $script:mode=$Mode
+        $script:effectiveProfile=$false
         $script:working=$true
         $c.ResetShaders.IsEnabled=$false
         $c.CancelPrepare.Visibility=if($Mode -in @('Prepare','PrepareFull')){'Visible'}else{'Collapsed'}
         if($Mode -in @('Prepare','PrepareFull')){
-            $script:estimate=if($Mode -eq 'PrepareFull' -and $script:shaderMarker){[double]$script:shaderMarker.Seconds}else{0}
-            $c.ShaderState.Text=if($script:prepareTotal -gt 0){('Traduzidos: 0 / {0:N0}' -f $script:prepareTotal)}elseif($Mode -eq 'PrepareFull'){'Preparando shaders + pipelines'}else{'Preparando shaders (rápido)'}
+            $script:estimate=if($Mode -eq 'PrepareFull' -and $script:shaderMarker){[double]$script:shaderMarker.WarmSeconds}else{0}
+            $c.ShaderState.Text=if($script:prepareTotal -gt 0){('Shaders atendidos: 0 / {0:N0}' -f $script:prepareTotal)}elseif($Mode -eq 'PrepareFull'){'Preparando shaders + pipelines'}else{'Preparando shaders (rápido)'}
             $c.ShaderEta.Text=if($script:prepareTotal -gt 0){('Faltam {0:N0}' -f $script:prepareTotal)}else{'Contando...'}
             $c.ShaderDetail.Text=if($script:prepareTotal -gt 0){('Total de referência: {0:N0} shaders. Contagem ao vivo pelo log do runtime.' -f $script:prepareTotal)}else{'Aguardando a primeira linha de progresso do runtime.'}
             Show-ShaderProgress 0 '#32BA78'
@@ -1095,13 +1615,20 @@ $c.Prepare.Add_Click({Start-LauncherAction 'Prepare'})
 $c.PrepareFull.Add_Click({Start-LauncherAction 'PrepareFull'})
 $c.CancelPrepare.Add_Click({
     if(!$script:working -or !$script:child){return}
-    try { & taskkill.exe /PID $script:child.Id /T /F | Out-Null } catch {}
+    try {
+        if(!$script:child.HasExited){
+            & taskkill.exe /PID $script:child.Id /T /F | Out-Null
+            if($LASTEXITCODE -ne 0 -and !$script:child.HasExited){throw 'Não foi possível cancelar o preparo.'}
+        }
+    } catch { $c.Status.Text=$_.Exception.Message; return }
     $timer.Stop()
     $script:working=$false
+    $script:child.Dispose()
     $script:child=$null
+    $c.ResetShaders.IsEnabled=$true
     $c.CancelPrepare.Visibility='Collapsed'
     $c.Play.IsEnabled=$c.Prepare.IsEnabled=$c.PrepareFull.IsEnabled=$c.Game.IsEnabled=$c.Browse.IsEnabled=$c.Portable.IsEnabled=$true
-    $c.Status.Text='Preparo cancelado. O progresso do warm foi salvo; Preparar completo continua depois.'
+    $c.Status.Text='Preparo cancelado. As entradas de cache gravadas poderão ser reaproveitadas.'
     Refresh-ShaderState
 })
 if($env:FRANKENSTEIN_PREVIEW){
@@ -1114,7 +1641,7 @@ if($env:FRANKENSTEIN_PREVIEW){
         Refresh-ShaderState
         if($previousGameText){$c.Status.Text=''}
         $window.UpdateLayout()
-        foreach($page in 'jogar','configuracoes','mouse','creditos'){
+        foreach($page in 'jogar','configuracoes','mouse','creditos','instalacao'){
             if($page -in 'configuracoes','mouse'){
                 if($c.SettingsPage.Visibility -ne 'Visible'){
                     $c.SettingsNav.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
@@ -1128,11 +1655,20 @@ if($env:FRANKENSTEIN_PREVIEW){
                 $window.UpdateLayout()
             }
             if($page -eq 'creditos'){ $c.Credits.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent)); $window.UpdateLayout() }
+            if($page -eq 'instalacao'){
+                $c.InstallNav.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+                if($c.InstallPage.Visibility -ne 'Visible'){throw 'A página Instalação não abriu.'}
+                Update-InstallPage
+                try{$c.InstallDiagnose.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))}catch{}
+                $window.UpdateLayout()
+            }
             $bmp=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$window.ActualWidth,[int]$window.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
             $bmp.Render($window)
             $png=[Windows.Media.Imaging.PngBitmapEncoder]::new()
             $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
-            $file=[IO.File]::Create((Join-Path $PSScriptRoot "$page.png"))
+            $uiDir=Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\ui'
+            New-Item -ItemType Directory -Path $uiDir -Force | Out-Null
+            $file=[IO.File]::Create((Join-Path $uiDir "$page.png"))
             try{$png.Save($file)}finally{$file.Dispose()}
         }
         $window.Close()

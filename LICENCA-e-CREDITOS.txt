@@ -4,7 +4,7 @@ FRANKENSTEIN — LICENÇA E CRÉDITOS
 Licença: GNU General Public License v3.0 ou posterior (GPL-3.0-or-later).
 Texto: LICENSE-GPL-3.0.txt e https://www.gnu.org/licenses/gpl-3.0.txt
 
-O runtime pode ser compilado a partir de um projeto GPL de terceiros,
+O runtime é um build de um projeto GPL de terceiros,
 o VIctory-NVIDIA (base foxhound), com as devidas atribuições:
 - https://github.com/trustno1-coder/VIctory-NVIDIA
 - https://github.com/readmet3xt-lab/foxhound

@@ -1,3 +1,3 @@
-﻿Frankenstein v2.46
-Versao: v2.46 (29/11/2026) - v2.45 + medicao por quadro (VICTORY_FRAME_LOG, frame-stats.py), piloto sem prints na medicao, conserto do dynamic_slots em heap capado (VICTORY_DYNAMIC_SLOTS honrado), varredura A/B da comunidade e relatorios
+Frankenstein v2.49
+Versao: v2.49 (29/11/2026) - v2.48 + protecao de saves (backup automatico antes de jogar, trava contra pasta de dados vazia e migracao de saves no modo portatil) + perfil Auto resolvido no cartao + titulo nativo com 1% low/GPU/VRAM/RAM + regras de benchmark/saves documentadas
 Base: VIctory-NVIDIA / foxhound (GPL-3.0) com DLSS + DLSS Frame Generation

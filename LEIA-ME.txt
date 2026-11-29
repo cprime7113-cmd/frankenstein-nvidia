@@ -1,11 +1,9 @@
-FRANKENSTEIN v2.46 | Windows x64
+FRANKENSTEIN v2.49 | Windows x64
 
-1. Extraia todo o ZIP em uma pasta gravavel.
-2. Abra Frankenstein.exe. Na engrenagem, selecione a pasta da sua copia
-   do jogo com game_scarlett_master.exe, diretamente ou em Content.
-3. Na primeira vez, use Preparar rapido. Escolha Auto e clique em Jogar.
+1. Extraia todo o ZIP.
+2. Abra Frankenstein.exe e selecione a pasta da sua copia do jogo.
+3. Use Preparar rapido na primeira vez e clique em Jogar.
 
-Mantenha as pastas app, scripts e target ao lado de Frankenstein.exe.
-O jogo e os SDKs opcionais sao fornecidos separadamente. Nao precisa
-instalar Rust para usar este pacote. F2 libera ou recaptura o cursor.
-Leia docs/guia-windows.md para requisitos, verificacao SHA-256 e ajuda.
+Mantenha as pastas app, scripts e target ao lado do launcher.
+O pacote inclui o runtime. Cada pessoa fornece a propria copia do jogo.
+Veja docs/guia-windows.md para requisitos, saves e verificacao SHA-256.

@@ -9,8 +9,9 @@
 #   .\scripts\play-foxhound.ps1 -Exe ... -More @{VICTORY_AMBIENT_SPECULAR='0'}   add or override switches
 #
 # In the game, F1 opens a settings menu (arrow keys pick and change, Enter does it). What it saves goes to
-# victory-settings.txt in the repository's folder (or VICTORY_HOME) and is applied here at every start, over
-# the options above; delete that file to go back to them.
+# victory-settings.txt beside the engine's own home (%LOCALAPPDATA%\victory, or VICTORY_HOME) and is applied
+# here at every start, over the options above; delete that file to go back to them. The copy in the
+# repository's folder is the old place: it is taken once, so settings made before the move still apply.
 #
 # Build first (README). Run from a normal window, not as administrator. Each run writes a log to
 # %LOCALAPPDATA%\victory\logs (or %VICTORY_HOME%\logs). Every VICTORY_... switch is described where the code reads it.
@@ -40,13 +41,22 @@ param(
     [switch]$Preload,
     [string]$RuntimeExe = '',
     [switch]$IgnoreMenuFile,
+    [switch]$DisableFrameGen,
+    [ValidateSet('shaders', 'preload')][string]$PrepareMode,
+    [int]$PrepareJobs = 0,
     [hashtable]$More = @{}
 )
 $repo = Split-Path $PSScriptRoot -Parent
 $preload = $Preload -or $env:VICTORY_PRELOAD -eq '1'
 # What the F1 menu saved: its own choices (VICTORY_MENU_...) stand in for this script's options, and its
 # switches go over the settings below. An empty value unsets a switch.
-$menuFile = if ($env:VICTORY_HOME) { Join-Path $env:VICTORY_HOME 'victory-settings.txt' } else { Join-Path $repo 'victory-settings.txt' }
+$menuHome = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
+$menuFile = Join-Path $menuHome 'victory-settings.txt'
+$legacyMenu = Join-Path $repo 'victory-settings.txt'
+if (-not (Test-Path -LiteralPath $menuFile) -and (Test-Path -LiteralPath $legacyMenu)) {
+    New-Item -ItemType Directory -Path $menuHome -Force | Out-Null
+    try { Copy-Item -LiteralPath $legacyMenu -Destination $menuFile -Force } catch {}
+}
 $menu = [ordered]@{}
 if (-not $IgnoreMenuFile -and (Test-Path -LiteralPath $menuFile)) {
     foreach ($line in Get-Content -LiteralPath $menuFile) {
@@ -64,6 +74,7 @@ if ($menu.Contains('VICTORY_MENU_FRAMEGEN')) {
 }
 if ($menu['VICTORY_MENU_FG_TYPE'] -in 'auto', 'dlss', 'fsr') { $FgType = $menu['VICTORY_MENU_FG_TYPE'] }
 if ($menu['VICTORY_MENU_FPS'] -match '^\d+$' -and [int]$menu['VICTORY_MENU_FPS'] -ge 1 -and [int]$menu['VICTORY_MENU_FPS'] -le 1000) { $fpsWanted = [int]$menu['VICTORY_MENU_FPS'] }
+if ($DisableFrameGen) { $FrameGen = $false; $NoFrameGenReady = $true }
 $settings = @{
     # Submission and copy machinery
     VICTORY_THIN = '1'; VICTORY_JOIN_PARTS = '8'; VICTORY_RELAY = '2'; VICTORY_RELAY_COPY = '1'; VICTORY_WIDE_BACK = '1'
@@ -138,6 +149,11 @@ foreach ($k in $More.Keys) {
     if ($null -ne $More[$k] -and [string]$More[$k] -ne '') { $settings[$k] = [string]$More[$k] }
     else { $settings.Remove($k) }
 }
+if ($DisableFrameGen) {
+    $settings.Remove('VICTORY_FRAMEGEN')
+    $settings.Remove('VICTORY_FSR_FRAMEGEN')
+    $settings.Remove('VICTORY_FRAMEGEN_X')
+}
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 # For the menu: what it shows as the current choices, where it saves, and how it starts the game again
 # (-More is not carried over a restart from the menu).
@@ -149,7 +165,7 @@ $settings.VICTORY_MENU_FG_TYPE = $FgType
 $settings.VICTORY_MENU_FPS = [string]$fpsWanted
 $settings.VICTORY_MENU_FILE = $menuFile
 $settings.VICTORY_MENU_PLAY = $MyInvocation.MyCommand.Path
-$settings.VICTORY_MENU_ARGS = "-Exe '$($Exe -replace "'", "''")' -Build $Build$(if ($NoFrameGenReady) { ' -NoFrameGenReady' })"
+$settings.VICTORY_MENU_ARGS = "-Exe '$($Exe -replace "'", "''")' -Build $Build$(if ($DisableFrameGen) { ' -DisableFrameGen' } elseif ($NoFrameGenReady) { ' -NoFrameGenReady' })"
 
 if (-not $RuntimeExe -and $env:VICTORY_INPUT_PREVIEW -eq '1') {
     $RuntimeExe = Join-Path $repo 'target\input-preview\victory.exe'
@@ -183,6 +199,17 @@ $paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DAT
 Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 
+if ($PrepareMode) {
+    $command = @($PrepareMode, [IO.Path]::GetDirectoryName($Exe))
+    if ($PrepareJobs -gt 0) { $command += @('--jobs', $PrepareJobs) }
+    Push-Location $repo
+    try { & $victory @command }
+    finally { Pop-Location }
+    return
+}
+
+$profileResolution = if ($SeriesS) { 'Series S' } else { "Series X $Res" }
+Write-Host ("VICTORY_PROFILE_EFFECTIVE: {0} | DLSS {1} | FG solicitado {2}x" -f $profileResolution, $settings.VICTORY_MENU_DLSS, $settings.VICTORY_MENU_FRAMEGEN)
 $victoryHome = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
 $logs = if ($env:VICTORY_LOG_DIR) { $env:VICTORY_LOG_DIR } else { Join-Path $victoryHome 'logs' }
 New-Item -ItemType Directory -Force $logs | Out-Null

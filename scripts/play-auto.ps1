@@ -2,9 +2,11 @@
     [ValidateSet('auto','quality','balanced','light')][string]$Profile = 'auto',
     [switch]$ClassicWater,
     [switch]$NoFrameGen,
-    [int]$FrameGenX = 2
+    [int]$FrameGenX = 2,
+    [ValidateSet('shaders', 'preload')][string]$PrepareMode,
+    [int]$PrepareJobs = 0
 )
-# victory-rtx507012gb (edição Frankenstein) - launcher com deteccao de hardware e perfis.
+# victory-rtx507012gb (edição Frankenstein v2.19) - launcher com deteccao de hardware e perfis.
 # Adapta-se a placas/VRAM/RAM diferentes; em NVIDIA usa DLSS + Frame Gen.
 $root = Split-Path $PSScriptRoot -Parent
 $gameDir = $env:VICTORY_GAME_DIR
@@ -51,10 +53,12 @@ $waterLight = '0'
 
 Write-Host ''
 Write-Host '  ============================================================'
-Write-Host ("   " + (Get-Content -LiteralPath (Join-Path $root 'VERSION.txt') -TotalCount 1))
+$versionLine=Get-Content -LiteralPath (Join-Path $root 'VERSION.txt') -TotalCount 1 -ErrorAction SilentlyContinue
+$version=if($versionLine -match 'v\d+(?:\.\d+){1,2}'){$Matches[0]}else{'dev'}
+Write-Host "   Frankenstein $version"
 Write-Host '  ============================================================'
 Write-Host "   GPU: $gpuName ($vramMb MB) | RAM: $ramGb GB | NVIDIA: $(if($isNvidia){'sim'}else{'nao'})"
-Write-Host ("   Perfil: {0} ({1}, DLSS {2}, FG {3}, agua {4})" -f $Profile.ToUpper(), $(if($seriesS){'Series S'}else{'Series X 1440p'}), $dlss, $(if($useFg){"${FrameGenX}x"}else{'off'}), $(if($waterLight -eq '1'){'viva'}else{'classica'}))
+Write-Host ("   Perfil sugerido, antes das opcoes do F1: {0} ({1}, DLSS {2}, FG {3}, agua {4})" -f $Profile.ToUpper(), $(if($seriesS){'Series S'}else{'Series X 1440p'}), $dlss, $(if($useFg){"${FrameGenX}x"}else{'off'}), $(if($waterLight -eq '1'){'viva'}else{'classica'}))
 if (-not $isNvidia) { Write-Host '   AVISO: DLSS/Frame Gen exigem NVIDIA RTX; sem NVIDIA, Get-AMD-FSR.cmd pode prover FSR 3.' }
 $logsBase = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { '%LOCALAPPDATA%\victory' }
 $logPath = if ($env:VICTORY_LOG_DIR) { $env:VICTORY_LOG_DIR } else { Join-Path $logsBase 'logs' }
@@ -75,27 +79,28 @@ if ($textureRoom) { $settings['VICTORY_TEXTURE_ROOM_PERCENT'] = $textureRoom }
 if ($vramBudget) { $settings['VICTORY_VRAM_BUDGET_MB'] = $vramBudget }
 
 # estado legivel por IA/dev
-try {
-    $cfg = Join-Path $env:LOCALAPPDATA 'victory-rtx507012gb'
-    New-Item -ItemType Directory -Force -Path $cfg | Out-Null
-    $state = [ordered]@{
-        edition = 'victory-rtx507012gb'; version = (Get-Content -LiteralPath (Join-Path $root 'VERSION.txt') -TotalCount 1); profile = $Profile
-        gpu = $gpuName; vram_mb = $vramMb; ram_gb = $ramGb; nvidia = $isNvidia
-        series = $(if($seriesS){'series-s'}else{'series-x'}); dlss = $dlss; framegen = $useFg
-        water = $(if($waterLight -eq '0'){'classico'}else{'viva'}); settings = $settings
-        game = $exe; timestamp = (Get-Date).ToString('o')
-    }
-    ($state | ConvertTo-Json -Depth 5) | Set-Content (Join-Path $cfg 'estado.json') -Encoding UTF8
-} catch {}
+if (-not $PrepareMode) {
+    try {
+        $cfg = Join-Path $env:LOCALAPPDATA 'victory-rtx507012gb'
+        New-Item -ItemType Directory -Force -Path $cfg | Out-Null
+        $state = [ordered]@{
+            edition = 'victory-rtx507012gb'; version = $version; profile = $Profile
+            gpu = $gpuName; vram_mb = $vramMb; ram_gb = $ramGb; nvidia = $isNvidia
+            series = $(if($seriesS){'series-s'}else{'series-x'}); dlss = $dlss; framegen = $useFg
+            water = $(if($waterLight -eq '0'){'classico'}else{'viva'}); settings = $settings
+            game = $exe; timestamp = (Get-Date).ToString('o')
+        }
+        ($state | ConvertTo-Json -Depth 5) | Set-Content (Join-Path $cfg 'estado.json') -Encoding UTF8
+    } catch {}
+}
 
 $params = @{ Exe = $exe; Dlss = $dlss; More = $settings }
 if ($useFg) { $params['FrameGen'] = $true; $params['FrameGenX'] = $FrameGenX }
-if ($NoFrameGen) {
-    $params['NoFrameGenReady'] = $true
-    $settings['VICTORY_FRAMEGEN'] = $null
-    $settings['VICTORY_FSR_FRAMEGEN'] = $null
-    $settings['VICTORY_FRAMEGEN_X'] = '0'
-}
 if ($seriesS) { $params['SeriesS'] = $true }
+if ($NoFrameGen) { $params['DisableFrameGen'] = $true }
+if ($PrepareMode) {
+    $params['PrepareMode'] = $PrepareMode
+    $params['PrepareJobs'] = $PrepareJobs
+}
 
 & "$PSScriptRoot\play-foxhound.ps1" @params

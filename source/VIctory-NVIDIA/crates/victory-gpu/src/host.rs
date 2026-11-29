@@ -138,6 +138,45 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     ok.then_some(m.ullAvailPhys)
 }
 
+/// The profile the launcher/settings asked for, for the window title:
+/// console, output resolution, DLSS mode and frame generation times.
+fn title_profile() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        let get = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let console = match get("VICTORY_MENU_CONSOLE").as_deref() {
+            Some("series-s") => "Series S",
+            Some("series-x") => "Series X",
+            _ => "?",
+        };
+        let res = get("VICTORY_MENU_RES").unwrap_or_else(|| "?".to_owned());
+        let dlss = get("VICTORY_MENU_DLSS").unwrap_or_else(|| "?".to_owned());
+        let fg = get("VICTORY_MENU_FRAMEGEN").unwrap_or_else(|| "0".to_owned());
+        format!("{console} {res} {dlss} FG{fg}x")
+    })
+    .as_str()
+}
+
+/// A coarse one-percent low from the once-a-second frame times: the mean of
+/// the slowest 1 % of the last two minutes, back in frames a second.
+fn one_percent_low(ms: f64) -> Option<f64> {
+    static TIMES: std::sync::Mutex<std::collections::VecDeque<f64>> =
+        std::sync::Mutex::new(std::collections::VecDeque::new());
+    let mut times = TIMES.lock().unwrap_or_else(|e| e.into_inner());
+    times.push_back(ms);
+    while times.len() > 120 {
+        times.pop_front();
+    }
+    if times.len() < 10 {
+        return None;
+    }
+    let mut sorted: Vec<f64> = times.iter().copied().collect();
+    sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let count = (sorted.len() / 100).max(1);
+    let worst = sorted[..count].iter().sum::<f64>() / count as f64;
+    (worst > 0.0).then_some(1000.0 / worst)
+}
+
 /// How long host copies of textures the title fills must have been idle to
 /// be let go, in milliseconds, and how many bytes of them go at most (the
 /// longest idle first): none but those of ten minutes while what is in use
@@ -10137,10 +10176,29 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
+        // The title line: the profile the launcher/settings asked for, a coarse
+        // one-percent low from the once-a-second frame times, and the card's
+        // and the process's memory, so the window answers "why is it slow?"
+        // without the F3 panel.
+        let profile = title_profile();
+        let low = one_percent_low(ms);
+        let gpu_pct = if ms > 0.0 { (gpu / ms * 100.0).clamp(0.0, 100.0) } else { 0.0 };
+        let [vram_budget, vram_used, _, _] =
+            host().and_then(|host| host.video_memory()).unwrap_or_default();
+        let ram = panel::process_memory().0 as f64 / (1u64 << 30) as f64;
+        let vram = vram_used as f64 / (1u64 << 30) as f64;
+        let budget = vram_budget as f64 / (1u64 << 30) as f64;
+        let low = match low {
+            Some(fps) => format!("{fps:.1}"),
+            None => "--".to_owned(),
+        };
+        let extra = format!(
+            " | {profile} | 1% {low} | GPU {gpu_pct:.0}% | VRAM {vram:.1}/{budget:.1} GB | RAM {ram:.1} GB"
+        );
         // With frame generation showing more frames than are rendered, both rates.
         let text = match crate::streamline::shown_per_frame() {
-            1 => format!(" | VIctory-NVIDIA {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
-            per => format!(" | VIctory-NVIDIA {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame", fps * f64::from(per)),
+            1 => format!(" | VIctory-NVIDIA {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame{extra}"),
+            per => format!(" | VIctory-NVIDIA {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame{extra}", fps * f64::from(per)),
         };
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
