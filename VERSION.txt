@@ -1,0 +1,3 @@
+﻿Frankenstein v2.46
+Versao: v2.46 (29/11/2026) - v2.45 + medicao por quadro (VICTORY_FRAME_LOG, frame-stats.py), piloto sem prints na medicao, conserto do dynamic_slots em heap capado (VICTORY_DYNAMIC_SLOTS honrado), varredura A/B da comunidade e relatorios
+Base: VIctory-NVIDIA / foxhound (GPL-3.0) com DLSS + DLSS Frame Generation

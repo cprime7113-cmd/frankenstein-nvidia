@@ -1,0 +1,38 @@
+FRANKENSTEIN — LICENÇA E CRÉDITOS
+========================================================
+
+Licença: GNU General Public License v3.0 ou posterior (GPL-3.0-or-later).
+Texto: LICENSE-GPL-3.0.txt e https://www.gnu.org/licenses/gpl-3.0.txt
+
+O runtime pode ser compilado a partir de um projeto GPL de terceiros,
+o VIctory-NVIDIA (base foxhound), com as devidas atribuições:
+- https://github.com/trustno1-coder/VIctory-NVIDIA
+- https://github.com/readmet3xt-lab/foxhound
+- https://github.com/Marvisak/VIctory
+
+Créditos conforme o README do VIctory-NVIDIA: VIctory (Marvisak e contribuidores),
+foxhound (readmet3xt-lab), fxceless/victory-fork e contribuidores (PiloteCode,
+tippythetaidum e outros), avatarmanz/VIctory-7900XTX, Belobug/VIctory-Belobug-AMD,
+skornuta/victory-memory-stack (evicção/trim e controle de orçamento de VRAM),
+DexNom/VIctory, codec-d/cool_fox (CGBJ), Kelvaroq, Neptune, xcl (ivall), beloooo e
+demais citados nos documentos do projeto.
+
+DLSS / DLSS Frame Generation / Streamline (NVIDIA), AMD FidelityFX FSR 3 (AMD) e
+Direct3D 12 Agility SDK (Microsoft, Windows 10): arquivos obtidos diretamente pelo usuário
+dos repositórios oficiais pelos scripts incluídos (`Get-NVIDIA-DLSS.cmd`, `Get-AMD-FSR.cmd`,
+`scripts/get-d3d12.ps1`). Não são redistribuídos neste pacote; valem suas licenças originais.
+
+Mouse/teclado: módulo `mnk.rs` original de ItsMK1 / VIctory-MnK-patches (GPL-3.0),
+adaptado ao Frankenstein (layout GTA V, bindings.ini e ativação pelo launcher).
+
+Edição Frankenstein (pasta técnica victory-rtx507012gb): nome/identidade da distribuição,
+launcher em português, documentação (estrutura, arquitetura, compilação, changelog),
+perfis, medições na RTX 5070 12 GB/32 GB, empacotamento e organização.
+
+O nome "Frankenstein" identifica esta edição/distribuição (pasta técnica "victory-rtx507012gb"); o código original
+continua sob autoria e licença de seus projetos de origem (GPL-3.0). Nenhum código
+de terceiros é reivindicado como original.
+
+Este pacote NÃO contém arquivos do jogo, chaves, saves ou DLLs proprietárias da NVIDIA.
+O usuário precisa da própria cópia legal do jogo. Projeto não afiliado ou endossado
+pela Rockstar Games, Take-Two, Microsoft ou NVIDIA.
