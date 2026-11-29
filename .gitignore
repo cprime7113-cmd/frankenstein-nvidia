@@ -19,3 +19,6 @@ Frankenstein-local.json
 *.csv
 *.pem
 *.pfx
+/app/frankenstein/
+*.dmp
+*.key

@@ -2,7 +2,11 @@
 
 Frankenstein reúne o runtime VIctory-NVIDIA, um launcher em português e perfis de renderização para Windows. O runtime usa Direct3D 12 e oferece integração opcional com DLSS e FSR. A base deste repositório é a edição v2.46.
 
-## Executar
+## Baixar para Windows
+
+Baixe **Frankenstein-v2.46-Windows-x64.zip** na release, extraia e abra **Frankenstein.exe**. Selecione a pasta da sua cópia do jogo e use **Preparar rápido** na primeira vez. O download exige acesso ao repositório. [Download da v2.46](https://github.com/cprime7113-cmd/frankenstein-runtime/releases/tag/v2.46) · [Guia de uso e verificação](docs/guia-windows.md)
+
+## Executar a partir do código-fonte
 
 Requer Windows x64, GPU compatível com Direct3D 12 e uma cópia do jogo fornecida por você. Para compilar, instale Rust via rustup e o Visual Studio Build Tools com a carga de trabalho de C++ para desktop. A versão do Rust está fixada em [rust-toolchain.toml](source/VIctory-NVIDIA/rust-toolchain.toml).
 
